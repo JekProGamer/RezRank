@@ -19,6 +19,7 @@ public sealed class RezZeusePlugin : BasePlugin
     private string _connectionString = string.Empty;
     private CancellationTokenSource? _shutdown;
     private readonly Dictionary<string, int> _cooldownGeneration = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _eligiblePlayers = new(StringComparer.Ordinal);
 
     public override void Load(bool hotReload)
     {
@@ -65,6 +66,9 @@ public sealed class RezZeusePlugin : BasePlugin
         if (player == null || !player.IsValid || player.IsBot || player.IsHLTV)
             return HookResult.Continue;
 
+        if (!_config.GiveOnSpawn)
+            return HookResult.Continue;
+
         var steamId = player.SteamID.ToString();
         AddTimer(0.35f, () => _ = CheckRankAndGiveZeusAsync(player, steamId));
         return HookResult.Continue;
@@ -75,12 +79,19 @@ public sealed class RezZeusePlugin : BasePlugin
         try
         {
             var xp = await GetPlayerXpAsync(steamId, _shutdown?.Token ?? CancellationToken.None);
-            if (xp < _config.RequiredMinXp)
-                return;
-
             Server.NextFrame(() =>
             {
-                if (!IsSamePlayer(player, steamId) || player.PlayerPawn.Value == null)
+                if (!IsSamePlayer(player, steamId))
+                    return;
+
+                if (xp < _config.RequiredMinXp)
+                {
+                    _eligiblePlayers.Remove(steamId);
+                    return;
+                }
+
+                _eligiblePlayers.Add(steamId);
+                if (player.PlayerPawn.Value == null)
                     return;
 
                 var zeus = FindWeapon(player, "weapon_taser");
@@ -115,6 +126,9 @@ public sealed class RezZeusePlugin : BasePlugin
             return HookResult.Continue;
 
         var steamId = player.SteamID.ToString();
+        if (!_eligiblePlayers.Contains(steamId))
+            return HookResult.Continue;
+
         var generation = _cooldownGeneration.TryGetValue(steamId, out var current) ? current + 1 : 1;
         _cooldownGeneration[steamId] = generation;
 
@@ -161,7 +175,11 @@ public sealed class RezZeusePlugin : BasePlugin
     private HookResult OnPlayerDisconnect(EventPlayerDisconnect gameEvent, GameEventInfo info)
     {
         if (gameEvent.Xuid != 0)
-            _cooldownGeneration.Remove(gameEvent.Xuid.ToString());
+        {
+            var steamId = gameEvent.Xuid.ToString();
+            _cooldownGeneration.Remove(steamId);
+            _eligiblePlayers.Remove(steamId);
+        }
 
         return HookResult.Continue;
     }
@@ -229,6 +247,7 @@ public sealed class RezZeusePlugin : BasePlugin
         _shutdown?.Cancel();
         _shutdown?.Dispose();
         _cooldownGeneration.Clear();
+        _eligiblePlayers.Clear();
     }
 
     private sealed class PluginConfig
