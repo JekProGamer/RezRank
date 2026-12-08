@@ -15,7 +15,10 @@
   "SwitchToSlot1AfterShot": true,
   "Slot1RequiredWeapon": "weapon_ssg08",
   "Messages": {
-    "RechargeStarted": "{ORANGE}[RezZeuse] {WHITE}Zeus перезаряжается: {GREEN}%SECONDS% сек.",
-    "RechargeReady": "{ORANGE}[RezZeuse] {WHITE}Zeus снова готов к выстрелу!"
-  }
+    "RechargeStarted": "{WHITE}[{RED}RezZeuse{WHITE}] {SILVER}Ты использовал Zeus. Перезарядка: %SECONDS% сек.",
+    "WaitRemaining": "{WHITE}[{RED}RezZeuse{WHITE}] {SILVER}Zeus ещё перезаряжается. Осталось: %SECONDS% сек.",
+    "RechargeReady": "{WHITE}[{RED}RezZeuse{WHITE}] {SILVER}Zeus снова готов к выстрелу!",
+    "KillXpAwarded": "{WHITE}[{RED}RezZeuse{WHITE}] {SILVER}За убийство с Zeus начислено +%XP% XP."
+  },
+  "KillXpReward": 30
 }
