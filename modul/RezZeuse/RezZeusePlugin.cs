@@ -220,14 +220,22 @@ public sealed class RezZeusePlugin : BasePlugin
         foreach (var (key, value) in replacements)
             result = result.Replace(key, value, StringComparison.OrdinalIgnoreCase);
 
-        // CounterStrikeSharp chat supports {GOLD}, while {ORANGE} is a custom
-        // token used by some RezTop menus and is not rendered by PrintToChat.
-        // Normalize it here so existing configs keep their intended accent color.
-        result = result.Replace("{ORANGE}", "{GOLD}", StringComparison.OrdinalIgnoreCase);
+        // PrintToChat does not parse textual tags. Convert {WHITE}, {GREEN},
+        // {ORANGE}, and every other ChatColors tag to its actual control character.
+        foreach (var field in typeof(CounterStrikeSharp.API.Modules.Utils.ChatColors)
+                     .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+        {
+            if (field.FieldType != typeof(char))
+                continue;
+
+            var tag = $"{{{field.Name}}}";
+            var colorCode = field.GetValue(null)?.ToString();
+            if (!string.IsNullOrEmpty(colorCode))
+                result = result.Replace(tag, colorCode, StringComparison.OrdinalIgnoreCase);
+        }
 
         return result;
     }
-
     private static string BuildConnectionString(DatabaseConfig config)
     {
         var builder = new MySqlConnectionStringBuilder
