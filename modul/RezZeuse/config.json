@@ -1,0 +1,21 @@
+{
+  "Enabled": true,
+  "Database": {
+    "Host": "127.0.0.1",
+    "Port": 3306,
+    "Name": "rezrank",
+    "Username": "root",
+    "Password": "CHANGE_ME",
+    "SslMode": "Preferred"
+  },
+  "RequiredRank": "Gold Nova I",
+  "RequiredMinXp": 1400,
+  "RechargeSeconds": 10,
+  "GiveOnSpawn": true,
+  "SwitchToSlot1AfterShot": true,
+  "Slot1RequiredWeapon": "weapon_ssg08",
+  "Messages": {
+    "RechargeStarted": "{ORANGE}[RezZeuse] {WHITE}Zeus перезаряжается: {GREEN}%SECONDS% сек.",
+    "RechargeReady": "{ORANGE}[RezZeuse] {WHITE}Zeus снова готов к выстрелу!"
+  }
+}
