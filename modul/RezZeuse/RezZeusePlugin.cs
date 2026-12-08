@@ -1,6 +1,7 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Timers;
+using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
 using MySqlConnector;
 using Newtonsoft.Json;
@@ -20,6 +21,8 @@ public sealed class RezZeusePlugin : BasePlugin
     private CancellationTokenSource? _shutdown;
     private readonly Dictionary<string, int> _cooldownGeneration = new(StringComparer.Ordinal);
     private readonly HashSet<string> _eligiblePlayers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _cooldownEndsUtc = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _previousAttackState = new(StringComparer.Ordinal);
 
     public override void Load(bool hotReload)
     {
@@ -48,7 +51,9 @@ public sealed class RezZeusePlugin : BasePlugin
 
             RegisterEventHandler<EventPlayerSpawn>(OnPlayerSpawn);
             RegisterEventHandler<EventWeaponFire>(OnWeaponFire);
+            RegisterEventHandler<EventPlayerDeath>(OnPlayerDeath);
             RegisterEventHandler<EventPlayerDisconnect>(OnPlayerDisconnect);
+            RegisterListener<Listeners.OnTick>(OnTick);
 
             Logger.LogInformation(
                 "RezZeuse loaded. Required rank: {Rank} ({MinXp} XP), recharge: {Recharge}s.",
@@ -131,6 +136,7 @@ public sealed class RezZeusePlugin : BasePlugin
 
         var generation = _cooldownGeneration.TryGetValue(steamId, out var current) ? current + 1 : 1;
         _cooldownGeneration[steamId] = generation;
+        _cooldownEndsUtc[steamId] = DateTime.UtcNow.AddSeconds(_config.RechargeSeconds);
 
         if (_config.SwitchToSlot1AfterShot)
         {
@@ -155,6 +161,7 @@ public sealed class RezZeusePlugin : BasePlugin
             if (!_cooldownGeneration.TryGetValue(steamId, out var latest) || latest != generation)
                 return;
 
+            _cooldownEndsUtc.Remove(steamId);
             var zeus = FindWeapon(player, "weapon_taser");
             if (zeus == null || !zeus.IsValid)
             {
@@ -178,12 +185,65 @@ public sealed class RezZeusePlugin : BasePlugin
         {
             var steamId = gameEvent.Xuid.ToString();
             _cooldownGeneration.Remove(steamId);
+            _cooldownEndsUtc.Remove(steamId);
+            _previousAttackState.Remove(steamId);
             _eligiblePlayers.Remove(steamId);
         }
 
         return HookResult.Continue;
     }
 
+    private void OnTick()
+    {
+        foreach (var player in Utilities.GetPlayers())
+        {
+            if (!player.IsValid || player.IsBot || player.IsHLTV) continue;
+            var steamId = player.SteamID.ToString();
+            var attackPressed = (player.Buttons & PlayerButtons.Attack) != 0;
+            var wasAttackPressed = _previousAttackState.GetValueOrDefault(steamId);
+            _previousAttackState[steamId] = attackPressed;
+            if (!attackPressed || wasAttackPressed || !_eligiblePlayers.Contains(steamId) ||
+                !_cooldownEndsUtc.TryGetValue(steamId, out var cooldownEnd)) continue;
+            var remaining = (int)Math.Ceiling((cooldownEnd - DateTime.UtcNow).TotalSeconds);
+            if (remaining > 0) player.PrintToChat(FormatMessage(_config.Messages.WaitRemaining,
+                ("%SECONDS%", remaining.ToString())));
+        }
+    }
+
+    private HookResult OnPlayerDeath(EventPlayerDeath gameEvent, GameEventInfo info)
+    {
+        var attacker = gameEvent.Attacker;
+        var victim = gameEvent.Userid;
+        if (attacker == null || victim == null || !attacker.IsValid || !victim.IsValid ||
+            attacker.IsBot || attacker.IsHLTV || attacker.SteamID == victim.SteamID) return HookResult.Continue;
+        if (!string.Equals(gameEvent.Weapon, "taser", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(gameEvent.Weapon, "weapon_taser", StringComparison.OrdinalIgnoreCase)) return HookResult.Continue;
+        var steamId = attacker.SteamID.ToString();
+        _ = AwardZeusKillXpAsync(attacker, steamId, attacker.PlayerName);
+        return HookResult.Continue;
+    }
+
+    private async Task AwardZeusKillXpAsync(CCSPlayerController player, string steamId, string playerName)
+    {
+        try
+        {
+            const string sql = "INSERT INTO rezrank_players (steam_id, last_known_name, xp, last_activity) VALUES (@steamId, @playerName, @xp, UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE xp = xp + @xp, last_known_name = @playerName, last_activity = UTC_TIMESTAMP(6);";
+            var cancellationToken = _shutdown?.Token ?? CancellationToken.None;
+            await using var connection = new MySqlConnection(_connectionString);
+            await connection.OpenAsync(cancellationToken);
+            await using var command = new MySqlCommand(sql, connection);
+            command.Parameters.AddWithValue("@steamId", steamId);
+            command.Parameters.AddWithValue("@playerName", playerName);
+            command.Parameters.AddWithValue("@xp", _config.KillXpReward);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            Server.NextFrame(() => {
+                if (IsSamePlayer(player, steamId)) player.PrintToChat(FormatMessage(_config.Messages.KillXpAwarded,
+                    ("%XP%", _config.KillXpReward.ToString())));
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { Logger.LogError(exception, "RezZeuse: failed to award Zeus kill XP to {SteamId}.", steamId); }
+    }
     private async Task<long> GetPlayerXpAsync(string steamId, CancellationToken cancellationToken)
     {
         const string sql = "SELECT xp FROM rezrank_players WHERE steam_id = @steamId LIMIT 1;";
@@ -260,6 +320,8 @@ public sealed class RezZeusePlugin : BasePlugin
         _shutdown?.Cancel();
         _shutdown?.Dispose();
         _cooldownGeneration.Clear();
+        _cooldownEndsUtc.Clear();
+        _previousAttackState.Clear();
         _eligiblePlayers.Clear();
     }
 
@@ -270,6 +332,7 @@ public sealed class RezZeusePlugin : BasePlugin
         public string RequiredRank { get; set; } = "Gold Nova I";
         public long RequiredMinXp { get; set; } = 1400;
         public int RechargeSeconds { get; set; } = 10;
+        public int KillXpReward { get; set; } = 30;
         public bool GiveOnSpawn { get; set; } = true;
         public bool SwitchToSlot1AfterShot { get; set; } = true;
         public string Slot1RequiredWeapon { get; set; } = "weapon_ssg08";
@@ -289,8 +352,12 @@ public sealed class RezZeusePlugin : BasePlugin
     private sealed class MessageConfig
     {
         public string RechargeStarted { get; set; } =
-            "{ORANGE}[RezZeuse] {WHITE}Zeus перезаряжается: {GREEN}%SECONDS% сек.";
+            "{WHITE}[{RED}RezZeuse{WHITE}] {SILVER}Ты использовал Zeus. Перезарядка: %SECONDS% сек.";
+        public string WaitRemaining { get; set; } =
+            "{WHITE}[{RED}RezZeuse{WHITE}] {SILVER}Zeus ещё перезаряжается. Осталось: %SECONDS% сек.";
         public string RechargeReady { get; set; } =
-            "{ORANGE}[RezZeuse] {WHITE}Zeus снова готов к выстрелу!";
+            "{WHITE}[{RED}RezZeuse{WHITE}] {SILVER}Zeus снова готов к выстрелу!";
+        public string KillXpAwarded { get; set; } =
+            "{WHITE}[{RED}RezZeuse{WHITE}] {SILVER}За убийство с Zeus начислено +%XP% XP.";
     }
 }
