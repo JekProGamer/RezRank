@@ -220,6 +220,11 @@ public sealed class RezZeusePlugin : BasePlugin
         foreach (var (key, value) in replacements)
             result = result.Replace(key, value, StringComparison.OrdinalIgnoreCase);
 
+        // CounterStrikeSharp chat supports {GOLD}, while {ORANGE} is a custom
+        // token used by some RezTop menus and is not rendered by PrintToChat.
+        // Normalize it here so existing configs keep their intended accent color.
+        result = result.Replace("{ORANGE}", "{GOLD}", StringComparison.OrdinalIgnoreCase);
+
         return result;
     }
 
